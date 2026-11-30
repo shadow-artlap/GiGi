@@ -11,6 +11,7 @@ var SSM = (() => {
   const SNOOZE_MS = 6 * 60 * 60 * 1000;       // ปุ่ม "เตือนอีก 6 ชม."
   const TRANSIENT_GRACE_MS = 3 * 60 * 1000;   // สถานะ "กำลังเชื่อมต่อ" ต้องค้างเกิน 3 นาทีถึงเตือน
   const AUTH_GRACE_MS = 2 * 60 * 1000;        // ยังไม่มี token / เน็ตหลุด ต้องค้างเกิน 2 นาทีถึงเตือน
+  const LOGOUT_GRACE_MS = 60 * 1000;          // "ออกจากระบบ" ต้องค้างเกิน 1 นาที (กันเตือนตอนหลุดแว้บเดียว)
 
   // rank = ลำดับความรุนแรง (น้อย = รุนแรงกว่า)
   const CATS = {
@@ -56,12 +57,17 @@ var SSM = (() => {
     const st = str(x.status);
     const auth = str(u.auth_status);
     const rt = str(u.runtime_status);
+    // ใช้ status หลักเป็นตัวตัดสิน เหมือนที่หน้า SaleSmartly แสดง ("ใช้งานได้" = 1)
+    // รายละเอียดใน device_info (auth/runtime) อาจค้างค่าเก่าหรือเปลี่ยนชั่วคราว
+    // ระหว่างที่เบอร์ยังใช้งานได้ จึงใช้เฉพาะตอนที่ status ไม่ใช่ค่าที่รู้จัก
     let cat = null;
-    if (st === '2' || auth === 'expired') cat = 'expired';
-    else if (st === '0' || ['failed', 'cancelled', 'cleanup_pending'].includes(auth) || ['disconnected', 'stopped', 'failed'].includes(rt)) cat = 'loggedOut';
-    else if (auth && auth !== 'authorized') cat = 'loggedOut'; // awaiting_scan, pending_auth, passkey_* ...
-    else if (st === '3' || ['starting', 'reconnecting'].includes(rt)) cat = 'connecting';
-    else if (st !== '1') cat = 'loggedOut';
+    if (st === '1') cat = null;
+    else if (st === '2') cat = 'expired';
+    else if (st === '0') cat = 'loggedOut';
+    else if (st === '3') cat = 'connecting';
+    else if (auth === 'expired') cat = 'expired';
+    else if (['starting', 'reconnecting'].includes(rt)) cat = 'connecting';
+    else cat = 'loggedOut'; // สถานะที่ไม่รู้จัก ถือว่าใช้งานไม่ได้
     const disabled = str(x.enable_status) === '0';
     // ปิดใช้งานไว้เฉยๆ แต่เบอร์ปกติ → ไม่เตือน (เตือนเฉพาะเมื่อเบอร์มีปัญหาจริง)
     const phone = str(x.phone_number);
@@ -84,6 +90,8 @@ var SSM = (() => {
     if (f.ack && f.ack === a.cat) return false;            // กด "รู้แล้ว" สำหรับปัญหานี้แล้ว
     if (f.snoozeUntil && f.snoozeUntil > now) return false; // เลื่อนเตือน 6 ชม.
     if (a.cat === 'connecting' && now - (a.badSince || now) < TRANSIENT_GRACE_MS) return false;
+    // หลุดแว้บเดียวแล้วกลับมาเอง (เช่น ตอนเบอร์กำลังต่อใหม่) ไม่ต้องเตือน: ต้องค้างเกิน 1 นาที
+    if (a.cat === 'loggedOut' && now - (a.badSince || now) < LOGOUT_GRACE_MS) return false;
     return true;
   }
 
