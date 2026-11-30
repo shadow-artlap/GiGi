@@ -37,6 +37,13 @@ const views = new Map();           // serviceId -> { webview, button, partition,
 // Once a site has shown a badge/title count, we trust that source (0 = read).
 const counts = new Map();          // serviceId -> { badge, badgeSeen, title, titleSeen, notif }
 
+// Extension alerts, per extension instance (`key|partition`), as relayed from
+// the extension's own toolbar badge: { key, name, icon, svcIds, text, title }.
+const extState = new Map();
+function extAlertsFor(svcId) {
+  return [...extState.values()].filter((p) => p.text && p.svcIds.includes(svcId));
+}
+
 function countState(id) {
   let c = counts.get(id);
   if (!c) { c = { badge: 0, badgeSeen: false, title: null, titleSeen: false, notif: 0 }; counts.set(id, c); }
@@ -169,7 +176,11 @@ function createView(svc, partition) {
   // Re-apply mute after every page load (each load starts unmuted).
   webview.addEventListener('dom-ready', () => {
     const entry = views.get(svc.id);
-    if (entry && entry.webview === webview) { entry.ready = true; applySilence(svc.id); }
+    if (entry && entry.webview === webview) {
+      entry.ready = true;
+      applySilence(svc.id);
+      try { window.hub.ext.reportWebview(svc.id, webview.getWebContentsId(), entry.partition); } catch (_) {}
+    }
   });
   webview.addEventListener('page-favicon-updated', (e) => {
     const url = e.favicons && e.favicons[0];
@@ -218,7 +229,7 @@ function createView(svc, partition) {
     if (dragId && editingAllowed() && dragId !== svc.id) reorderService(dragId, svc.id);
   });
 
-  const entry = { webview, button, partition, url: svc.url };
+  const entry = { webview, button, partition, url: svc.url, createdAt: Date.now() };
   views.set(svc.id, entry);
   webviewsEl.appendChild(webview);
   return entry;
@@ -276,6 +287,32 @@ function render() {
   refreshBadges();
   paintDnd();
   syncNotifyBlocks();
+  syncExtProfiles();
+}
+
+// Tell main which session each profile uses, so extensions run where assigned.
+function profileMap() {
+  const map = {};
+  config.groups.forEach((g) => g.services.forEach((svc) => { map[svc.id] = partitionFor(svc, g); }));
+  return map;
+}
+let lastProfileMap = '';
+async function syncExtProfiles() {
+  const map = profileMap();
+  const key = JSON.stringify(map);
+  if (key === lastProfileMap) return;
+  lastProfileMap = key;
+  reloadForExtensions(await window.hub.ext.syncProfiles(map));
+}
+// A profile page that was already open when an extension started there
+// reloads once, so the extension's page scripts are in it.
+function reloadForExtensions(startedPartitions) {
+  if (!Array.isArray(startedPartitions) || !startedPartitions.length) return;
+  for (const entry of views.values()) {
+    if (startedPartitions.includes(entry.partition) && entry.ready && Date.now() - entry.createdAt > 3000) {
+      try { entry.webview.reload(); } catch (_) {}
+    }
+  }
 }
 
 function paintButton(svc, button, activeId) {
@@ -302,7 +339,20 @@ function paintButton(svc, button, activeId) {
     button.appendChild(mark);
   }
 
-  button.title = svc.name + (svc.muted ? ' — muted on this device' : '');
+  // Extension alert: amber tag, bottom-right — apart from the red unread badge
+  // (top-right), the mute mark (top-left) and the shared dot (bottom-left).
+  const alerts = extAlertsFor(svc.id);
+  if (alerts.length) {
+    const tag = document.createElement('span');
+    tag.className = 'ext-mark';
+    const t = alerts[0].text.trim();
+    tag.textContent = /^\d+$/.test(t) ? fmtCount(Number(t)) : (t.length <= 3 ? t : '!');
+    button.appendChild(tag);
+  }
+  button.classList.toggle('ext-alert', alerts.length > 0);
+
+  button.title = svc.name + (svc.muted ? ' — muted on this device' : '')
+    + alerts.map((a) => `\n⚠ ${a.name}: ${a.title || a.text}`).join('');
   button.classList.toggle('shared', !!svc.shared);
   button.classList.toggle('muted', !!svc.muted);
   button.classList.toggle('active', svc.id === activeId);
@@ -344,16 +394,21 @@ function refreshBadges() {
     else badge.classList.add('hidden');
   });
 
-  // Unread waiting in other groups shows on the group button.
-  groupDot.textContent = fmtCount(elsewhere);
-  groupDot.classList.toggle('hidden', elsewhere === 0);
-  groupBtn.title = `Group: ${ag.name}` + (elsewhere ? ` — ${elsewhere} unread in other groups` : '');
+  // Unread waiting in other groups shows on the group button; an extension
+  // alert in another group shows as an amber "!" when nothing is unread there.
+  const extElsewhere = config.groups.some((g) => g.id !== ag.id && g.services.some((s) => extAlertsFor(s.id).length));
+  groupDot.textContent = elsewhere ? fmtCount(elsewhere) : '!';
+  groupDot.classList.toggle('ext', !elsewhere && extElsewhere);
+  groupDot.classList.toggle('hidden', !elsewhere && !extElsewhere);
+  groupBtn.title = `Group: ${ag.name}` + (elsewhere ? ` — ${elsewhere} unread in other groups` : '')
+    + (extElsewhere ? ' — an extension needs attention in another group' : '');
 
   window.hub.setBadge(total);
 }
 
 function activate(id) {
   activeGroup().activeServiceId = id;
+  try { window.hub.ext.activated(id); } catch (_) {}
   persist();           // remember the open tab across restarts
   render();
   if (document.hasFocus()) markSeen(id);
@@ -411,6 +466,7 @@ function showServiceMenu(x, y, id) {
   // Mute only affects this device — others using the same profile still get alerts.
   const items = [
     { label: 'Reload', fn: () => { const v = views.get(id); if (v) v.webview.reload(); } },
+    { label: 'Extensions…', fn: () => openExtensions(id) },
     { label: svc.muted ? 'Unmute on this device' : 'Mute on this device', fn: () => {
         svc.muted = !svc.muted; persist(); render();
       } }
@@ -724,6 +780,7 @@ async function openSettings() {
   try { loginToggle.checked = await window.hub.getLoginItem(); } catch (_) {}
   updateState.textContent = 'Updates install automatically.';
   refreshPinState();
+  window.hub.ext.list().then((l) => { extSummary.textContent = l.length ? `${l.length} installed for everyone` : 'None yet'; }).catch(() => {});
   settingsDialog.showModal();
 }
 
@@ -735,6 +792,204 @@ checkUpdateBtn.addEventListener('click', async () => {
   await window.hub.checkForUpdate();
   setTimeout(() => { if (updateState.textContent === 'Checking for updates…') updateState.textContent = "You're up to date."; }, 5000);
 });
+
+// ---- Extensions --------------------------------------------------------------
+const extDialog = document.getElementById('extDialog');
+const extList = document.getElementById('extList');
+const extMsg = document.getElementById('extMsg');
+const extAddBox = document.getElementById('extAdd');
+const extSummary = document.getElementById('extSummary');
+let extFocusSvc = null;   // profile the manager was opened from (highlighted)
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+const svcName = (id) => { const s = findService(id); return s ? s.name : 'a removed profile'; };
+
+// Does this profile's site look like one the extension talks to?
+function siteMatches(svc, hosts) {
+  let h = '';
+  try { h = new URL(normalizeUrl(svc.url)).hostname.toLowerCase(); } catch (_) { return false; }
+  const root = (x) => x.split('.').slice(-2).join('.');
+  return (hosts || []).some((x) => root(x) === root(h));
+}
+
+function extStatusLine(e) {
+  const line = el('p', 'ext-status');
+  const alerting = e.status.filter((st) => st.text);
+  const running = e.status.reduce((n, st) => n + st.svcIds.length, 0);
+  const assigned = Object.keys(e.targets || {}).filter((id) => findService(id)).length;
+  if (!e.enabled) { line.textContent = 'Off for everyone.'; line.classList.add('off'); }
+  else if (alerting.length) {
+    line.classList.add('alert');
+    line.textContent = alerting.map((st) => `${st.svcIds.map(svcName).join(', ')}: ${st.title || st.text}`).join('  /  ');
+  } else if (!assigned) { line.textContent = 'Not running yet. Choose the profiles it should run on.'; line.classList.add('off'); }
+  else if (running) { line.textContent = `Running on ${running} profile${running > 1 ? 's' : ''}. Nothing to report.`; line.classList.add('ok'); }
+  else line.textContent = 'Starting…';
+  return line;
+}
+
+function extCard(e, canEdit) {
+  const card = el('article', 'ext-card' + (e.enabled ? '' : ' disabled'));
+
+  const icon = el('div', 'ext-icon');
+  if (e.icon) { const img = el('img'); img.src = e.icon; img.alt = ''; icon.appendChild(img); }
+  else { icon.textContent = (e.name.trim()[0] || '?').toUpperCase(); icon.style.background = avatarColor(e.name); }
+
+  const body = el('div', 'ext-body');
+  const title = el('div', 'ext-title');
+  title.append(el('b', '', e.name), el('span', 'ext-ver', e.version ? 'v' + e.version : ''));
+  body.appendChild(title);
+  if (e.description) body.appendChild(el('p', 'ext-desc', e.description));
+  body.appendChild(extStatusLine(e));
+
+  // Profiles it runs on, grouped like the sidebar.
+  const targets = el('div', 'ext-targets');
+  config.groups.forEach((g) => {
+    if (!g.services.length) return;
+    const row = el('div', 'ext-group');
+    row.appendChild(el('span', 'ext-group-name', g.name));
+    const chips = el('div', 'ext-chips');
+    g.services.forEach((svc) => {
+      const on = !!(e.targets && e.targets[svc.id]);
+      const chip = el('button', 'ext-chip' + (on ? ' on' : ''));
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (!on && siteMatches(svc, e.hosts)) { chip.classList.add('suggest'); chip.title = 'This profile’s site matches the extension'; }
+      if (svc.id === extFocusSvc) chip.classList.add('focus');
+      const dot = el('span', 'ext-chip-dot', (svc.name.trim()[0] || '?').toUpperCase());
+      dot.style.background = avatarColor(svc.name);
+      chip.append(dot, el('span', 'ext-chip-name', svc.name));
+      chip.disabled = !canEdit;
+      chip.addEventListener('click', async () => {
+        chip.disabled = true;
+        const ok = await window.hub.ext.update(e.key, { target: { svcId: svc.id, on: !on } });
+        if (!ok) extMsg.textContent = 'Couldn’t save. Check the internet connection and try again.';
+        renderExtList();
+      });
+      chips.appendChild(chip);
+    });
+    row.appendChild(chips);
+    targets.appendChild(row);
+  });
+  body.appendChild(targets);
+
+  const side = el('div', 'ext-side');
+  const sw = el('label', 'ext-switch');
+  const box = el('input'); box.type = 'checkbox'; box.setAttribute('role', 'switch');
+  box.checked = !!e.enabled; box.disabled = !canEdit;
+  box.addEventListener('change', async () => {
+    box.disabled = true;
+    const ok = await window.hub.ext.update(e.key, { enabled: box.checked });
+    if (!ok) extMsg.textContent = 'Couldn’t save. Check the internet connection and try again.';
+    renderExtList();
+  });
+  sw.append(box, el('span', 'ext-track'), el('span', 'ext-switch-text', e.enabled ? 'On' : 'Off'));
+  sw.title = 'On or off for everyone';
+  side.appendChild(sw);
+  if (canEdit) {
+    const rm = el('button', 'ext-remove', 'Remove');
+    rm.type = 'button';
+    rm.addEventListener('click', async () => {
+      if (!confirm(`Remove “${e.name}” for everyone? It will be uninstalled from every computer running GiGi.`)) return;
+      const ok = await window.hub.ext.remove(e.key);
+      extMsg.textContent = ok ? `Removed ${e.name}.` : 'Couldn’t remove. Check the internet connection and try again.';
+      renderExtList();
+    });
+    side.appendChild(rm);
+  }
+
+  card.append(icon, body, side);
+  return card;
+}
+
+let extRendering = false;
+async function renderExtList() {
+  if (extRendering) return;
+  extRendering = true;
+  try {
+    const list = await window.hub.ext.list();
+    const canEdit = editingAllowed();
+    extAddBox.classList.toggle('hidden', !canEdit);
+    extList.innerHTML = '';
+    if (!list.length) {
+      const empty = el('div', 'ext-empty');
+      empty.append(el('b', '', 'No extensions yet'),
+        el('p', 'hint', canEdit ? 'Add one as a .zip file or an unpacked folder. Everyone using GiGi gets it.' : 'An admin can add extensions after unlocking with the PIN.'));
+      extList.appendChild(empty);
+    }
+    list.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0)).forEach((e) => extList.appendChild(extCard(e, canEdit)));
+    if (!canEdit) extMsg.textContent = 'Locked. Unlock with the admin PIN to change extensions.';
+    extSummary.textContent = list.length ? `${list.length} installed for everyone` : 'None yet';
+  } finally { extRendering = false; }
+}
+
+let extRenderTimer = null;
+function scheduleExtRender() {
+  if (extRenderTimer) return;
+  extRenderTimer = setTimeout(() => { extRenderTimer = null; if (extDialog.open) renderExtList(); }, 200);
+}
+
+async function openExtensions(svcId) {
+  extFocusSvc = svcId || null;
+  extMsg.textContent = ' ';
+  if (settingsDialog.open) settingsDialog.close();
+  await renderExtList();
+  if (!extDialog.open) extDialog.showModal();
+}
+
+async function addExtension(kind) {
+  if (!editingAllowed()) { promptUnlock(); return; }
+  extMsg.textContent = 'Uploading for everyone…';
+  const res = await window.hub.ext.add(kind);
+  if (res.canceled) { extMsg.textContent = ' '; return; }
+  extMsg.textContent = res.ok
+    ? (res.updated ? 'Updated. Everyone gets the new version.' : 'Added. Now choose the profiles it should run on.')
+    : res.error;
+  renderExtList();
+}
+
+document.getElementById('extAddZip').addEventListener('click', () => addExtension('zip'));
+document.getElementById('extAddFolder').addEventListener('click', () => addExtension('folder'));
+document.getElementById('openExtBtn').addEventListener('click', () => openExtensions(null));
+
+// Alerts from extensions → the profile's tile.
+window.hub.ext.onBadge((p) => {
+  const k = p.key + '|' + p.partition;
+  const prev = extState.get(k);
+  if (!p.svcIds.length && !p.text) extState.delete(k); else extState.set(k, p);
+  const g = activeGroup();
+  if (g) g.services.forEach((svc) => { const e = views.get(svc.id); if (e) paintButton(svc, e.button, g.activeServiceId); });
+  refreshBadges();
+  // A new or changed alert gets one attention pulse on its tile.
+  if (p.text && (!prev || prev.text !== p.text)) {
+    p.svcIds.forEach((id) => {
+      const e = views.get(id);
+      if (!e) return;
+      e.button.classList.remove('ext-raise');
+      void e.button.offsetWidth;
+      e.button.classList.add('ext-raise');
+    });
+  }
+  scheduleExtRender();
+});
+
+// The extension opened one of its pages (e.g. a button in its alert) → show it in the profile.
+window.hub.ext.onOpen(({ svcId, url }) => {
+  const g = config.groups.find((gr) => gr.services.some((s) => s.id === svcId));
+  if (!g) return;
+  config.activeGroupId = g.id;
+  g.activeServiceId = svcId;
+  persist();
+  render();
+  const e = views.get(svcId);
+  if (e && /^https?:/i.test(url)) { try { e.webview.loadURL(url); } catch (_) {} }
+});
+
+window.hub.ext.onChanged(scheduleExtRender);
 
 // Drag-reorder service tiles within the active group.
 let dragId = null;
@@ -802,5 +1057,10 @@ window.hub.onConfigUpdated((incoming) => {
   // Load the local cache; the shared cloud config arrives via onConfigUpdated.
   // Don't persist here — that would push this machine's cache over everyone else.
   config = normalizeConfig(await window.hub.getConfig());
+  // Load assigned extensions into their profiles before the pages open.
+  try {
+    lastProfileMap = JSON.stringify(profileMap());
+    await Promise.race([window.hub.ext.syncProfiles(profileMap()), new Promise((r) => setTimeout(r, 4000))]);
+  } catch (_) {}
   render();
 })();

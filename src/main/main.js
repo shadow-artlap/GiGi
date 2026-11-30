@@ -549,6 +549,8 @@ if (!app.requestSingleInstanceLock()) {
     loadBase();
 
     wireWebContents();
+    // Extensions shared through the cloud, run on their assigned profiles.
+    require('./extensions')({ app, ipcMain, getWin: () => win, cloudRequest, cloudRoot: CLOUD_ROOT, log: syncLog }).start();
     createWindow();
     createTray();
     initUpdater();
