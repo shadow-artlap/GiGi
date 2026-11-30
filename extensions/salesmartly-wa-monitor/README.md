@@ -40,7 +40,7 @@ Chrome/Edge extension แจ้งเตือนเมื่อเบอร์ 
 | ถูกติดธง | `status=3` / `FLAGGED` | – |
 | ยังไม่ยืนยัน | `status=5` / `NOT_VERIFIED` | – |
 | ค้างเชื่อมต่อ | `status=4` / `SYNCHRONIZATION` | `status=3`, runtime `starting/reconnecting` |
-| ถูกปิด | `enable_status=0` | `enable_status=0` |
+| ถูกปิด | `enable_status=0` → **ไม่เตือน** ถ้าเบอร์ปกติ (GiGi v1.0.16) | เหมือนกัน |
 
 ## ไฟล์
 - `background.js` ตรวจสถานะ ตัดสินใจเตือน เปิดหน้าต่าง

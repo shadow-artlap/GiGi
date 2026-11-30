@@ -37,7 +37,7 @@ var SSM = (() => {
     else if (st === '4' || ps === 'SYNCHRONIZATION') cat = 'connecting';
     else if (st !== '1') cat = 'loggedOut'; // สถานะที่ไม่รู้จัก ถือว่าใช้งานไม่ได้
     const disabled = str(x.enable_status) === '0';
-    if (!cat && disabled) cat = 'disabled';
+    // ปิดใช้งานไว้เฉยๆ แต่เบอร์ปกติ → ไม่เตือน (เตือนเฉพาะเมื่อเบอร์มีปัญหาจริง)
     return {
       id: 'api:' + str(x.id),
       kind: 'api',
@@ -63,7 +63,7 @@ var SSM = (() => {
     else if (st === '3' || ['starting', 'reconnecting'].includes(rt)) cat = 'connecting';
     else if (st !== '1') cat = 'loggedOut';
     const disabled = str(x.enable_status) === '0';
-    if (!cat && disabled) cat = 'disabled';
+    // ปิดใช้งานไว้เฉยๆ แต่เบอร์ปกติ → ไม่เตือน (เตือนเฉพาะเมื่อเบอร์มีปัญหาจริง)
     const phone = str(x.phone_number);
     return {
       id: 'app:' + str(x.id),
