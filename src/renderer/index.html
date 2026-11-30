@@ -80,7 +80,7 @@
       </div>
       <div class="set-row">
         <div><b>Extensions</b><div class="hint" id="extSummary">&nbsp;</div></div>
-        <button type="button" id="openExtBtn" class="ghost">Manage</button>
+        <button type="button" id="openExtBtn" class="ghost">View</button>
       </div>
       <fieldset class="modes">
         <legend>Admin lock</legend>
@@ -91,20 +91,16 @@
     </form>
   </dialog>
 
-  <!-- Extensions (shared with every GiGi install) -->
+  <!-- Extensions (built into GiGi) -->
   <dialog id="extDialog">
     <form method="dialog" id="extForm">
       <header class="ext-head">
         <h2>Extensions</h2>
-        <p class="hint">Add a Chrome extension once — every computer running GiGi installs it and runs it on the profiles you pick. Its alerts show on the profile’s tile.</p>
+        <p class="hint">Built into GiGi, the same on every computer. Each one runs by itself on the profiles that open its site, and its alerts show on that profile’s tile.</p>
       </header>
       <div id="extList" class="ext-list"></div>
       <div class="ext-foot">
-        <div class="ext-add" id="extAdd">
-          <button type="button" id="extAddZip" class="primary">Add .zip…</button>
-          <button type="button" id="extAddFolder" class="ghost">Add folder…</button>
-        </div>
-        <p class="hint ext-msg" id="extMsg" role="status">&nbsp;</p>
+        <p class="hint ext-msg">New extensions come with GiGi updates.</p>
         <button value="ok" class="ghost" type="submit">Close</button>
       </div>
     </form>

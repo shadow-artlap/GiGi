@@ -25,18 +25,14 @@ contextBridge.exposeInMainWorld('hub', {
   setLoginItem: (enable) => ipcRenderer.invoke('settings:set-login', enable),
   checkForUpdate: () => ipcRenderer.invoke('update:check').catch(() => false),
 
-  // Extensions (shared with everyone, run on chosen profiles)
+  // Extensions built into GiGi, run on the profiles whose site they match
   ext: {
     syncProfiles: (map) => ipcRenderer.invoke('ext:sync-profiles', map),
     reportWebview: (svcId, wcId, partition) => ipcRenderer.send('ext:webview', { svcId, wcId, partition }),
     activated: (svcId) => ipcRenderer.send('ext:activated', svcId),
     list: () => ipcRenderer.invoke('ext:list'),
-    add: (kind) => ipcRenderer.invoke('ext:add', kind),
-    update: (key, patch) => ipcRenderer.invoke('ext:update', key, patch),
-    remove: (key) => ipcRenderer.invoke('ext:remove', key),
     onBadge: (cb) => ipcRenderer.on('ext:badge', (_e, p) => cb(p)),
-    onOpen: (cb) => ipcRenderer.on('ext:open', (_e, p) => cb(p)),
-    onChanged: (cb) => ipcRenderer.on('ext:changed', () => cb())
+    onOpen: (cb) => ipcRenderer.on('ext:open', (_e, p) => cb(p))
   },
 
   setBadge: (count) => ipcRenderer.send('badge:set', count),

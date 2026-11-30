@@ -1,8 +1,14 @@
 'use strict';
 
-// GiGi extensions: a Chrome extension (zip or unpacked folder) is added once and
-// shared through the cloud, so every GiGi install downloads it and runs it on
-// the profiles it was assigned to.
+// GiGi extensions are built into the app: each folder in /extensions (an
+// unpacked Chrome extension) ships with GiGi, so every install has the same
+// version and nobody can change or remove it from inside the app. To add or
+// update one, put its folder in /extensions and release a new GiGi version.
+//
+// Where it runs: every profile whose site matches the extension. An optional
+// gigi.json in the extension folder says which sites, e.g.
+//   { "runOn": ["salesmartly.com"] }
+// Without it, the sites the extension's own code talks to are used.
 //
 // Each (extension, profile session) pair is one "instance":
 //   - Electron loads the extension into that profile's session, which gives the
@@ -12,95 +18,48 @@
 //     action badge, windows, webRequest headers, system.display.
 //   - Whatever the extension shows on its toolbar badge is relayed to the GiGi
 //     renderer and drawn on that profile's tile.
-//
-// Cloud layout (Firebase RTDB, same database as the shared setup):
-//   /<prefix>-meta/<key>       small: name, version, icon, hash, enabled, targets
-//   /<prefix>-files/<hash>     the extension's files (base64), fetched once per version
 
-const { BrowserWindow, session, dialog, net, screen } = require('electron');
+const { BrowserWindow, session, screen, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { StringDecoder } = require('string_decoder');
 
-const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 const SKIP_FILES = /(^|\/)(\.git|node_modules|__MACOSX)(\/|$)|(^|\/)\.DS_Store$/;
 
 module.exports = function initExtensions(opts) {
-  const { app, ipcMain, getWin, cloudRequest, cloudRoot, log } = opts;
-  const prefix = (process.env.GIGI_EXT_PATH || 'ext').replace(/^\/+/, '');
-  const META_URL = `${cloudRoot}/${prefix}-meta.json`;
-  const filesUrl = (hash) => `${cloudRoot}/${prefix}-files/${hash}.json`;
-  const metaItemUrl = (key) => `${cloudRoot}/${prefix}-meta/${key}.json`;
+  const { app, ipcMain, getWin, log } = opts;
 
-  const ROOT = path.join(app.getPath('userData'), 'extensions');
-  const META_CACHE = path.join(ROOT, 'meta.json');
+  // Shipped extensions (inside app.asar when packaged; fs reads it transparently).
+  const BUILTIN_DIR = path.join(__dirname, '..', '..', 'extensions');
+  const ROOT = path.join(app.getPath('userData'), 'extensions'); // unpacked copies Electron can load
   const DATA_DIR = path.join(ROOT, 'state');
   const SHIM = path.join(__dirname, 'ext-shim.js');
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
-  let metas = {};               // key -> meta (cloud copy, cached on disk)
-  let partitions = {};          // serviceId -> partition (reported by the renderer)
+  let profiles = {};            // serviceId -> { partition, url } (reported by the renderer)
   let silenced = new Set();     // partitions muted / Do Not Disturb on this device
   const webviews = new Map();   // webContentsId -> { svcId, partition }
   const instances = new Map();  // `${key}|${partition}` -> instance
-  const headerHooks = new Map(); // partition -> true once session.webRequest is hooked
-
-  try { metas = JSON.parse(fs.readFileSync(META_CACHE, 'utf8')) || {}; } catch (_) { metas = {}; }
+  const headerHooks = new Set(); // partitions whose session.webRequest is hooked
 
   const send = (channel, payload) => {
     const w = getWin();
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
   };
 
-  function saveMetaCache() {
-    try {
-      fs.writeFileSync(META_CACHE + '.tmp', JSON.stringify(metas));
-      fs.renameSync(META_CACHE + '.tmp', META_CACHE);
-    } catch (_) {}
-  }
-
-  // ---- Reading an extension from disk --------------------------------------
+  // ---- Reading the shipped extensions ---------------------------------------
   function listFiles(dir, rel = '') {
     const out = [];
     for (const name of fs.readdirSync(path.join(dir, rel))) {
       const r = rel ? rel + '/' + name : name;
       if (SKIP_FILES.test(r)) continue;
-      const st = fs.statSync(path.join(dir, r));
-      if (st.isDirectory()) out.push(...listFiles(dir, r));
+      if (fs.statSync(path.join(dir, r)).isDirectory()) out.push(...listFiles(dir, r));
       else out.push(r);
     }
     return out;
   }
 
-  // The folder that holds manifest.json (zips often wrap it in a folder or two).
-  function findManifestDir(dir, depth = 0) {
-    if (fs.existsSync(path.join(dir, 'manifest.json'))) return dir;
-    if (depth > 3) return null;
-    for (const name of fs.readdirSync(dir)) {
-      const p = path.join(dir, name);
-      if (!SKIP_FILES.test(name) && fs.statSync(p).isDirectory()) {
-        const f = findManifestDir(p, depth + 1);
-        if (f) return f;
-      }
-    }
-    return null;
-  }
-
-  function unzip(zip, dest) {
-    // Windows 10+ ships bsdtar (System32\tar.exe), which reads zip archives. Use
-    // its full path: another tar on PATH (e.g. Git's) can't. PowerShell is the fallback.
-    const sysTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-    const run = (cmd, args) => new Promise((resolve, reject) => {
-      execFile(cmd, args, { windowsHide: true }, (err) => (err ? reject(err) : resolve()));
-    });
-    const ps = () => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force', zip, dest]);
-    if (process.platform === 'win32' && fs.existsSync(sysTar)) return run(sysTar, ['-xf', zip, '-C', dest]).catch(ps);
-    return run('tar', ['-xf', zip, '-C', dest]);
-  }
+  const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
 
   function iconDataUrl(dir, manifest) {
     const icons = manifest.icons || (manifest.action && manifest.action.default_icon) || {};
@@ -108,14 +67,13 @@ module.exports = function initExtensions(opts) {
     if (!pick) return '';
     try {
       const buf = fs.readFileSync(path.join(dir, pick));
-      if (buf.length > 64 * 1024) return '';
       const ext = path.extname(pick).toLowerCase();
       const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
       return `data:${mime};base64,${buf.toString('base64')}`;
     } catch (_) { return ''; }
   }
 
-  // Host names the extension talks to, used to pre-select matching profiles.
+  // Sites the extension's own code talks to (fallback when there's no gigi.json).
   function hostsOf(dir, files) {
     const hosts = new Set();
     for (const f of files) {
@@ -123,13 +81,58 @@ module.exports = function initExtensions(opts) {
       const text = fs.readFileSync(path.join(dir, f), 'utf8');
       for (const m of text.matchAll(/https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) {
         const h = m[1].toLowerCase();
-        if (!/googleapis|gstatic|w3\.org|schema\.org|chrome\.google/.test(h)) hosts.add(h);
+        if (!/googleapis|gstatic|w3\.org|schema\.org|chrome\.google|example\./.test(h)) hosts.add(h);
       }
     }
     return [...hosts];
   }
 
-  // ---- Local install of one version ----------------------------------------
+  const rootDomain = (host) => String(host || '').toLowerCase().split('.').slice(-2).join('.');
+
+  function loadBuiltins() {
+    const out = {};
+    let names = [];
+    try { names = fs.readdirSync(BUILTIN_DIR); } catch (_) { return out; }
+    for (const folder of names) {
+      const dir = path.join(BUILTIN_DIR, folder);
+      try {
+        if (!fs.statSync(dir).isDirectory() || !fs.existsSync(path.join(dir, 'manifest.json'))) continue;
+        const manifest = readJson(path.join(dir, 'manifest.json'));
+        const files = listFiles(dir).sort();
+        const h = crypto.createHash('sha256');
+        files.forEach((f) => { h.update(f + '\0'); h.update(fs.readFileSync(path.join(dir, f))); });
+        let runOn = null;
+        try { runOn = readJson(path.join(dir, 'gigi.json')).runOn; } catch (_) {}
+        const sites = (Array.isArray(runOn) && runOn.length ? runOn : hostsOf(dir, files)).map(rootDomain);
+        const key = 'b-' + folder.replace(/[^a-z0-9-]/gi, '').toLowerCase();
+        out[key] = {
+          key, src: dir, files,
+          hash: h.digest('hex').slice(0, 24),
+          name: String(manifest.name || folder).slice(0, 80),
+          version: String(manifest.version || ''),
+          description: String(manifest.description || '').slice(0, 300),
+          icon: iconDataUrl(dir, manifest),
+          sites: [...new Set(sites)]
+        };
+      } catch (err) {
+        log('ext: could not read built-in ' + folder + ': ' + (err && err.message || err));
+      }
+    }
+    return out;
+  }
+
+  const builtins = loadBuiltins();
+
+  // Does this profile's site match the extension?
+  function runsOn(meta, svcId) {
+    const p = profiles[svcId];
+    if (!p || !p.url) return false;
+    let host = '';
+    try { host = new URL(/^[a-z]+:\/\//i.test(p.url) ? p.url : 'https://' + p.url).hostname; } catch (_) { return false; }
+    return meta.sites.includes(rootDomain(host));
+  }
+
+  // ---- Local unpacked copy of one version -----------------------------------
   const installDir = (hash) => path.join(ROOT, hash);
 
   // Scripts a MV3 service worker pulls in with importScripts('a.js', 'b.js').
@@ -146,7 +149,7 @@ module.exports = function initExtensions(opts) {
   // it needs), everything else is kept.
   function prepareInstall(dir) {
     const mfPath = path.join(dir, 'manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(mfPath, 'utf8').replace(/^﻿/, ''));
+    const manifest = readJson(mfPath);
     const bg = manifest.background || {};
     let scripts = [];
     let moduleType = false;
@@ -169,32 +172,35 @@ module.exports = function initExtensions(opts) {
     // GiGi provides webRequest itself (per profile session); Electron's own
     // extension webRequest would take the session's request events away from it.
     if (Array.isArray(manifest.permissions)) manifest.permissions = manifest.permissions.filter((p) => p !== 'webRequest' && p !== 'webRequestBlocking');
-    fs.writeFileSync(path.join(dir, 'gigi-original-manifest.json'), fs.readFileSync(mfPath));
     fs.writeFileSync(mfPath, JSON.stringify(manifest, null, 2));
     fs.writeFileSync(path.join(dir, 'gigi-info.json'), JSON.stringify({ bgPage }));
   }
 
-  async function ensureInstalled(meta) {
+  function ensureInstalled(meta) {
     const dir = installDir(meta.hash);
     if (fs.existsSync(path.join(dir, 'gigi-info.json'))) return dir;
-    const res = await cloudRequest('GET', filesUrl(meta.hash));
-    if (!res.ok || !res.data || !Array.isArray(res.data.files)) {
-      log('ext: could not download files for ' + meta.name);
-      return null;
-    }
     const tmp = dir + '.part';
     fs.rmSync(tmp, { recursive: true, force: true });
-    for (const f of res.data.files) {
-      const rel = String(f.p || '').replace(/\\/g, '/');
-      if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
+    for (const rel of meta.files) {
       const out = path.join(tmp, rel);
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, Buffer.from(String(f.d || ''), 'base64'));
+      fs.writeFileSync(out, fs.readFileSync(path.join(meta.src, rel)));
     }
     prepareInstall(tmp);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.renameSync(tmp, dir);
     return dir;
+  }
+
+  // Remove unpacked copies of versions this GiGi no longer ships (and anything
+  // left over from older GiGi versions that downloaded extensions from the cloud).
+  function cleanupOld() {
+    const keep = new Set(Object.values(builtins).map((m) => m.hash).concat(['state']));
+    try {
+      for (const name of fs.readdirSync(ROOT)) {
+        if (!keep.has(name)) fs.rmSync(path.join(ROOT, name), { recursive: true, force: true });
+      }
+    } catch (_) {}
   }
 
   // ---- Request headers (chrome.webRequest.onSendHeaders) -------------------
@@ -213,7 +219,7 @@ module.exports = function initExtensions(opts) {
 
   function hookHeaders(partition, ses) {
     if (headerHooks.has(partition)) return;
-    headerHooks.set(partition, true);
+    headerHooks.add(partition);
     ses.webRequest.onSendHeaders((details) => {
       for (const inst of instances.values()) {
         if (inst.partition !== partition || !inst.headerListeners.length || !inst.bg || inst.bg.isDestroyed()) continue;
@@ -232,9 +238,8 @@ module.exports = function initExtensions(opts) {
   }
 
   // ---- Instances ------------------------------------------------------------
-  function svcIdsOn(partition, meta) {
-    return Object.keys(partitions).filter((sid) => partitions[sid] === partition && meta.targets && meta.targets[sid]);
-  }
+  const svcIdsOn = (partition, meta) =>
+    Object.keys(profiles).filter((sid) => profiles[sid].partition === partition && runsOn(meta, sid));
 
   function makeWindow(inst, role, url, extra = {}) {
     const w = new BrowserWindow({
@@ -257,14 +262,14 @@ module.exports = function initExtensions(opts) {
     });
     w.setMenuBarVisibility(false);
     w.webContents.setAudioMuted(silenced.has(inst.partition));
+    w.webContents.on('render-process-gone', (_e, d) => log(`ext: ${inst.meta.name} ${role} page crashed (${d.reason})`));
     w.loadURL(`chrome-extension://${inst.extId}/${url.replace(/^\/+/, '')}`);
     return w;
   }
 
   async function startInstance(meta, partition) {
     const id = `${meta.key}|${partition}`;
-    const dir = await ensureInstalled(meta);
-    if (!dir) return;
+    const dir = ensureInstalled(meta);
     const ses = session.fromPartition(partition);
     let ext = ses.getAllExtensions().find((e) => path.resolve(e.path) === path.resolve(dir));
     if (!ext) {
@@ -276,7 +281,7 @@ module.exports = function initExtensions(opts) {
       }
       ext = await ses.loadExtension(dir, { allowFileAccess: true });
     }
-    const info = JSON.parse(fs.readFileSync(path.join(dir, 'gigi-info.json'), 'utf8'));
+    const info = readJson(path.join(dir, 'gigi-info.json'));
     const inst = {
       id, key: meta.key, meta, partition, ses, extId: ext.id, dir,
       bg: null, offscreen: null, popups: new Map(), nextPopup: 100,
@@ -299,24 +304,18 @@ module.exports = function initExtensions(opts) {
     send('ext:badge', { key: inst.key, partition: inst.partition, svcIds: [], text: '', title: '' });
   }
 
-  // Start/stop instances so they match the assigned profiles of this device.
-  let reconciling = Promise.resolve();
+  // Start/stop instances so each matching profile runs its extensions.
+  let reconciling = Promise.resolve([]);
   function reconcile() {
     reconciling = reconciling.then(async () => {
       const wanted = new Map();
-      for (const meta of Object.values(metas)) {
-        if (!meta || !meta.enabled || !meta.hash) continue;
-        for (const sid of Object.keys(meta.targets || {})) {
-          const p = partitions[sid];
-          if (p) wanted.set(`${meta.key}|${p}`, { meta, partition: p });
+      for (const meta of Object.values(builtins)) {
+        for (const sid of Object.keys(profiles)) {
+          if (runsOn(meta, sid)) wanted.set(`${meta.key}|${profiles[sid].partition}`, { meta, partition: profiles[sid].partition });
         }
       }
       const started = [];
-      for (const inst of [...instances.values()]) {
-        const w = wanted.get(inst.id);
-        if (!w || w.meta.hash !== inst.meta.hash) stopInstance(inst);
-        else inst.meta = w.meta; // targets may have changed
-      }
+      for (const inst of [...instances.values()]) if (!wanted.has(inst.id)) stopInstance(inst);
       for (const [id, w] of wanted) {
         if (instances.has(id)) { pushBadge(instances.get(id)); continue; }
         try { await startInstance(w.meta, w.partition); started.push(w.partition); }
@@ -344,8 +343,8 @@ module.exports = function initExtensions(opts) {
   };
 
   const tabsOf = (inst) => [...webviews.entries()]
-    .filter(([wcId, v]) => v.partition === inst.partition && inst.meta.targets && inst.meta.targets[v.svcId])
-    .map(([wcId]) => require('electron').webContents.fromId(wcId))
+    .filter(([, v]) => v.partition === inst.partition && runsOn(inst.meta, v.svcId))
+    .map(([wcId]) => webContents.fromId(wcId))
     .filter((wc) => wc && !wc.isDestroyed());
 
   // A profile's page is treated as the extension's active tab, so its in-page
@@ -470,7 +469,7 @@ module.exports = function initExtensions(opts) {
     },
     'webRequest.remove': (inst, [id]) => { inst.headerListeners = inst.headerListeners.filter((l) => l.id !== id); },
 
-    // Per-instance local storage for the shim (alarms, first-run flag).
+    // Per-instance local storage for the shim (first-run flag).
     'shim.state.get': (inst) => {
       try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, stateName(inst)), 'utf8')); } catch (_) { return {}; }
     },
@@ -487,27 +486,27 @@ module.exports = function initExtensions(opts) {
     if (!fn) throw new Error(`chrome.${api} is not supported in GiGi`);
     return fn(inst, Array.isArray(args) ? args : []);
   });
-  ipcMain.on('ext:who', (e) => {
-    const inst = instanceOf(e.sender);
-    e.returnValue = inst ? { name: inst.meta.name, version: inst.meta.version } : null;
-  });
 
   // ---- Renderer → main ------------------------------------------------------
   ipcMain.handle('ext:sync-profiles', async (_e, map) => {
-    partitions = map && typeof map === 'object' ? map : {};
+    profiles = {};
+    for (const [sid, v] of Object.entries(map && typeof map === 'object' ? map : {})) {
+      if (v && v.partition) profiles[sid] = { partition: String(v.partition), url: String(v.url || '') };
+    }
     return reconcile();
   });
   ipcMain.on('ext:webview', (_e, { svcId, wcId, partition }) => {
     if (!wcId) return;
     webviews.set(wcId, { svcId, partition });
-    const wc = require('electron').webContents.fromId(wcId);
+    const wc = webContents.fromId(wcId);
     if (wc) wc.once('destroyed', () => webviews.delete(wcId));
   });
   ipcMain.on('ext:activated', (_e, svcId) => {
+    const entry = [...webviews.entries()].find(([, v]) => v.svcId === svcId);
+    if (!entry) return;
     for (const inst of instances.values()) {
-      if (!inst.bg || inst.bg.isDestroyed() || !(inst.meta.targets || {})[svcId]) continue;
-      const wcId = [...webviews.entries()].find(([, v]) => v.svcId === svcId);
-      if (wcId) inst.bg.webContents.send('ext:event', { api: 'tabs.onActivated', args: [{ tabId: wcId[0], windowId: 1 }] });
+      if (!inst.bg || inst.bg.isDestroyed() || !runsOn(inst.meta, svcId) || inst.partition !== entry[1].partition) continue;
+      inst.bg.webContents.send('ext:event', { api: 'tabs.onActivated', args: [{ tabId: entry[0], windowId: 1 }] });
     }
   });
   // Muted / Do Not Disturb partitions: silence the extension's sounds there too.
@@ -520,161 +519,15 @@ module.exports = function initExtensions(opts) {
     }
   });
 
-  ipcMain.handle('ext:list', () => Object.values(metas).filter(Boolean).map((m) => ({
-    key: m.key, name: m.name, version: m.version, description: m.description || '', icon: m.icon || '',
-    enabled: !!m.enabled, targets: m.targets || {}, hosts: m.hosts || [], addedAt: m.addedAt || 0,
+  ipcMain.handle('ext:list', () => Object.values(builtins).map((m) => ({
+    key: m.key, name: m.name, version: m.version, description: m.description, icon: m.icon, sites: m.sites,
+    runsOn: Object.keys(profiles).filter((sid) => runsOn(m, sid)),
     status: [...instances.values()].filter((i) => i.key === m.key).map((i) => ({
       svcIds: svcIdsOn(i.partition, i.meta), text: i.badge.text, title: i.badge.title
     }))
   })));
 
-  // Pick a .zip or an unpacked folder, upload it for everyone.
-  ipcMain.handle('ext:add', async (_e, kind) => {
-    const w = getWin();
-    const res = await dialog.showOpenDialog(w, kind === 'folder'
-      ? { title: 'Choose the extension folder', properties: ['openDirectory'] }
-      : { title: 'Choose an extension .zip', properties: ['openFile'], filters: [{ name: 'Extension', extensions: ['zip'] }] });
-    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true };
-    let tmp = null;
-    try {
-      let src = res.filePaths[0];
-      if (kind !== 'folder') {
-        tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gigi-ext-'));
-        await unzip(src, tmp);
-        src = tmp;
-      }
-      const dir = findManifestDir(src);
-      if (!dir) return { ok: false, error: 'No manifest.json found. Choose a Chrome extension (.zip or its folder).' };
-      const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8').replace(/^﻿/, ''));
-      if (!manifest.name) return { ok: false, error: 'The manifest has no name.' };
-      const files = listFiles(dir).sort();
-      let total = 0;
-      const payload = files.map((p) => {
-        const buf = fs.readFileSync(path.join(dir, p));
-        total += buf.length;
-        return { p, d: buf.toString('base64') };
-      });
-      if (total > MAX_TOTAL_BYTES) return { ok: false, error: 'This extension is larger than 8 MB.' };
-      const h = crypto.createHash('sha256');
-      payload.forEach((f) => h.update(f.p + '\0' + f.d + '\0'));
-      const hash = h.digest('hex').slice(0, 24);
-      const key = 'x' + crypto.createHash('sha1').update(String(manifest.name)).digest('hex').slice(0, 12);
-
-      const up = await cloudRequest('PUT', filesUrl(hash), { files: payload });
-      if (!up.ok) return { ok: false, error: 'Could not upload — check the internet connection and try again.' };
-
-      const prev = metas[key];
-      const meta = {
-        key, hash,
-        name: String(manifest.name).slice(0, 80),
-        version: String(manifest.version || ''),
-        description: String(manifest.description || '').slice(0, 300),
-        icon: iconDataUrl(dir, manifest),
-        hosts: hostsOf(dir, files).slice(0, 20),
-        enabled: prev ? !!prev.enabled : true,
-        targets: (prev && prev.targets) || {},
-        addedAt: Date.now()
-      };
-      const put = await cloudRequest('PUT', metaItemUrl(key), meta);
-      if (!put.ok) return { ok: false, error: 'Could not save — check the internet connection and try again.' };
-      metas[key] = meta;
-      saveMetaCache();
-      reconcile();
-      return { ok: true, key, updated: !!prev };
-    } catch (err) {
-      log('ext: add failed ' + (err && err.stack || err));
-      return { ok: false, error: 'Could not read this extension: ' + ((err && err.message) || err) };
-    } finally {
-      if (tmp) fs.rm(tmp, { recursive: true, force: true }, () => {});
-    }
-  });
-
-  // Change what everyone gets: on/off, assigned profiles, or remove.
-  ipcMain.handle('ext:update', async (_e, key, patch) => {
-    const meta = metas[key];
-    if (!meta) return false;
-    const body = {};
-    if (patch && 'enabled' in patch) body.enabled = !!patch.enabled;
-    if (patch && patch.target) body[`targets/${patch.target.svcId}`] = patch.target.on ? true : null;
-    const res = await cloudRequest('PATCH', metaItemUrl(key), body);
-    if (!res.ok) return false;
-    if ('enabled' in body) meta.enabled = body.enabled;
-    if (patch.target) {
-      meta.targets = { ...(meta.targets || {}) };
-      if (patch.target.on) meta.targets[patch.target.svcId] = true; else delete meta.targets[patch.target.svcId];
-    }
-    saveMetaCache();
-    reconcile();
-    return true;
-  });
-  ipcMain.handle('ext:remove', async (_e, key) => {
-    const meta = metas[key];
-    if (!meta) return false;
-    const res = await cloudRequest('DELETE', metaItemUrl(key));
-    if (!res.ok) return false;
-    const stillUsed = Object.values(metas).some((m) => m && m.key !== key && m.hash === meta.hash);
-    if (!stillUsed) cloudRequest('DELETE', filesUrl(meta.hash));
-    delete metas[key];
-    saveMetaCache();
-    reconcile();
-    return true;
-  });
-
-  // ---- Cloud sync of the extension list -------------------------------------
-  async function pullMeta() {
-    const res = await cloudRequest('GET', META_URL);
-    if (!res.ok) return;
-    const next = {};
-    for (const [k, m] of Object.entries(res.data || {})) {
-      if (m && m.hash && m.name) next[k] = { ...m, key: k, targets: m.targets || {} };
-    }
-    if (JSON.stringify(next) === JSON.stringify(metas)) return;
-    metas = next;
-    saveMetaCache();
-    await reconcile();
-    send('ext:changed', null);
-  }
-
-  let pullTimer = null;
-  const schedulePull = () => {
-    if (pullTimer) return;
-    pullTimer = setTimeout(() => { pullTimer = null; pullMeta(); }, 300);
-  };
-
-  let streamReq = null;
-  function stream() {
-    try {
-      const req = net.request({ method: 'GET', url: META_URL });
-      req.setHeader('Accept', 'text/event-stream');
-      streamReq = req;
-      const decoder = new StringDecoder('utf8');
-      let buffer = '';
-      let lastEvent = '';
-      const again = () => { if (streamReq === req) { streamReq = null; setTimeout(stream, 3000); } };
-      req.on('response', (res) => {
-        if (res.statusCode < 200 || res.statusCode >= 300) { again(); return; }
-        res.on('data', (chunk) => {
-          buffer += decoder.write(Buffer.from(chunk));
-          let nl;
-          while ((nl = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1);
-            if (line.startsWith('event:')) lastEvent = line.slice(6).trim();
-            else if (line.startsWith('data:') && (lastEvent === 'put' || lastEvent === 'patch')) schedulePull();
-          }
-        });
-        res.on('end', again);
-        res.on('error', again);
-      });
-      req.on('error', again);
-      req.end();
-    } catch (_) { setTimeout(stream, 5000); }
-  }
-
-  function start() {
-    pullMeta();
-    stream();
-    setInterval(pullMeta, 60000);
-  }
-
-  return { start, reconcile };
+  cleanupOld();
+  log(`ext: built-in ${Object.values(builtins).map((m) => m.name + ' ' + m.version).join(', ') || 'none'}`);
+  return { reconcile };
 };

@@ -1,0 +1,352 @@
+/* ธีม Colorful — ใช้ได้ทั้งใน Shadow DOM (.sheet.overlay) และหน้าต่างสำรอง (.sheet.window)
+   สีแต่ละประเภทปัญหา: --c-* = สีพื้น, --on-* = ตัวอักษรบนพื้นสีนั้น, --x-* = ตัวอักษรสีนั้นบนพื้นอ่อน */
+.sheet {
+  --hot: #ff2e63;
+  --tang: #ff7a1a;
+  --ink: #1d1638;
+  --muted: #625b7a;
+  --paper: #fbf9ff;
+  --card: #ffffff;
+  --line: #ebe6f7;
+  --wash: #f3effd;
+  --focus: #2d6bff;
+
+  --c-banned: #e0174f;     --on-banned: #ffffff;     --x-banned: #c2123f;
+  --c-expired: #ffa41b;    --on-expired: #2a1600;    --x-expired: #a35100;
+  --c-loggedOut: #6a45ff;  --on-loggedOut: #ffffff;  --x-loggedOut: #5530e8;
+  --c-flagged: #b620c8;    --on-flagged: #ffffff;    --x-flagged: #9a15ab;
+  --c-unverified: #00796b; --on-unverified: #ffffff; --x-unverified: #00695c;
+  --c-connecting: #1e6fe0; --on-connecting: #ffffff; --x-connecting: #1859c4;
+  --c-disabled: #5b6780;   --on-disabled: #ffffff;   --x-disabled: #4a5570;
+  --c-auth: #ffa41b;
+
+  color-scheme: light;
+  box-sizing: border-box;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "IBM Plex Sans Thai", "Leelawadee UI", "Noto Sans Thai", Tahoma, sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+  text-align: left;
+  letter-spacing: normal;
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-color-scheme: dark) {
+  .sheet {
+    --hot: #e8265a;
+    --tang: #f06a12;
+    --ink: #f2eeff;
+    --muted: #aaa3c4;
+    --paper: #161227;
+    --card: #1f1937;
+    --line: #2e2650;
+    --wash: #1b1630;
+    --focus: #8fb0ff;
+    --c-banned: #ff4f7b;     --on-banned: #2a0010;     --x-banned: #ff8aa8;
+    --c-expired: #ffb547;    --on-expired: #2a1600;    --x-expired: #ffc574;
+    --c-loggedOut: #9479ff;  --on-loggedOut: #14063d;  --x-loggedOut: #b7a6ff;
+    --c-flagged: #e264f2;    --on-flagged: #2b0031;    --x-flagged: #efa0f8;
+    --c-unverified: #2fd3bf; --on-unverified: #002621; --x-unverified: #6fe3d4;
+    --c-connecting: #5c9dff; --on-connecting: #031a40; --x-connecting: #94bfff;
+    --c-disabled: #a4aec4;   --on-disabled: #161b26;   --x-disabled: #c3cad9;
+    color-scheme: dark;
+  }
+}
+
+.sheet *, .sheet *::before, .sheet *::after { box-sizing: border-box; }
+.sheet button { font: inherit; margin: 0; }
+.sheet h1, .sheet h2, .sheet p, .sheet ul { margin: 0; padding: 0; }
+.sheet :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sheet [hidden] { display: none !important; }
+
+.title, .count, .phone, .chip, .btn, .min-btn, .group h2, .pill, .done p {
+  font-family: "Prompt", "IBM Plex Sans Thai", "Leelawadee UI", Tahoma, sans-serif;
+}
+
+/* ---------- โหมดแถบลอยกลางขอบบนของหน้าเว็บ ---------- */
+.sheet.overlay {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 20px 20px;
+  box-shadow: 0 24px 56px -16px rgba(106, 69, 255, 0.45), 0 0 0 1px rgba(29, 22, 56, 0.08);
+  transform: translateX(-50%);
+  animation: drop 0.36s cubic-bezier(0.2, 0.9, 0.25, 1.15);
+}
+@keyframes drop {
+  from { transform: translate(-50%, -100%); }
+  to { transform: translate(-50%, 0); }
+}
+
+/* ---------- header ---------- */
+.band {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 12px 22px 18px;
+  background: linear-gradient(118deg, var(--hot) 0%, var(--tang) 100%);
+  color: #fff;
+}
+.raised .band, .raised .pill { animation: glow 0.55s ease-in-out 3; }
+@keyframes glow { 50% { filter: brightness(1.18) saturate(1.15); } }
+
+/* แถบสเปกตรัม: แต่ละช่วงสี = ประเภทปัญหา กว้างตามจำนวนเบอร์ */
+.spectrum {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  display: flex;
+  gap: 3px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.9);
+  padding-top: 0;
+}
+.spectrum span { flex: 1; min-width: 14px; }
+.spectrum span:first-child { margin-left: 0; }
+
+.count {
+  display: grid;
+  place-items: center;
+  min-width: 58px;
+  height: 58px;
+  padding: 0 10px;
+  border-radius: 18px;
+  background: #fff;
+  color: var(--hot);
+  font-size: 36px;
+  line-height: 1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transform: rotate(-4deg);
+  box-shadow: 0 6px 14px -6px rgba(60, 0, 20, 0.45);
+}
+.headline .title { font-size: 18px; line-height: 1.3; font-weight: 600; color: #fff; }
+.headline .sub { margin-top: 3px; font-size: 13px; line-height: 1.45; color: rgba(255, 255, 255, 0.95); }
+
+.tools { display: flex; align-self: start; align-items: center; gap: 4px; }
+.min-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+.min-btn:hover { background: rgba(255, 255, 255, 0.34); }
+.close {
+  width: 30px; height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.close:hover { background: rgba(255, 255, 255, 0.22); }
+.min-btn:focus-visible, .close:focus-visible { outline-color: #fff; }
+
+/* ---------- ย่อ: เหลือแถบเล็กกลางขอบบน ---------- */
+.sheet.min > :not(.pill) { display: none !important; }
+.sheet.overlay.min {
+  width: auto;
+  min-width: 330px;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  border-radius: 0 0 16px 16px;
+}
+.pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px 15px 10px;
+  border: 0;
+  background: linear-gradient(118deg, var(--hot) 0%, var(--tang) 100%);
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.pill .spectrum { height: 5px; }
+.pill:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.pill-count {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--hot);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  transform: rotate(-4deg);
+}
+.pill-text { flex: 1; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.pill-open {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.pill:hover .pill-open { background: rgba(255, 255, 255, 0.36); }
+
+/* ---------- auth problem ---------- */
+.auth {
+  display: grid;
+  gap: 8px;
+  margin: 14px 14px 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--c-auth) 16%, var(--card));
+  border: 2px solid color-mix(in srgb, var(--c-auth) 55%, transparent);
+}
+.auth strong { color: var(--x-expired); font-weight: 600; font-family: "Prompt", "IBM Plex Sans Thai", sans-serif; }
+.auth p { font-size: 13px; color: var(--muted); }
+.auth .btn { justify-self: start; --c: var(--c-expired); --on: var(--on-expired); }
+
+/* ---------- groups ---------- */
+.groups { display: block; padding: 6px 12px 14px; }
+.group h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 6px 8px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--ink);
+}
+.group h2::before {
+  content: "";
+  width: 10px; height: 10px;
+  border-radius: 3px;
+  background: #25d366; /* สีเขียว WhatsApp บอกว่าเป็นกลุ่มเบอร์ WhatsApp */
+  transform: rotate(45deg);
+}
+.group h2 small {
+  margin-left: auto;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--wash);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.group ul { list-style: none; display: grid; gap: 8px; }
+
+.row {
+  --c: var(--c-disabled);
+  --on: var(--on-disabled);
+  --x: var(--x-disabled);
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  padding: 12px 14px 12px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--c) 10%, var(--card));
+  border: 1.5px solid color-mix(in srgb, var(--c) 28%, transparent);
+  overflow: hidden;
+  max-height: 260px;
+  transition: max-height 0.26s ease, opacity 0.2s ease, padding 0.26s ease, margin 0.26s ease;
+}
+.row::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 6px;
+  background: var(--c);
+}
+.row.leaving { max-height: 0; opacity: 0; padding-top: 0; padding-bottom: 0; border-width: 0; }
+
+.phone {
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+}
+.chip {
+  align-self: start;
+  justify-self: end;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: var(--c);
+  color: var(--on);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.name {
+  grid-column: 1 / -1;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name .remark { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.why { grid-column: 1 / -1; font-size: 13px; color: var(--x); }
+.acts { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 9px; }
+
+.btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: transform 0.12s ease;
+}
+.btn:active { transform: scale(0.96); }
+.btn.solid { background: var(--c, var(--ink)); color: var(--on, var(--paper)); }
+.btn.solid:hover { filter: brightness(1.08) saturate(1.1); }
+.btn.line { background: var(--card); color: var(--x, var(--ink)); border-color: color-mix(in srgb, var(--c, var(--ink)) 45%, transparent); }
+.btn.line:hover { border-color: var(--c, var(--ink)); }
+.btn:disabled { cursor: default; }
+
+/* ---------- done ---------- */
+.done { padding: 36px 20px 28px; text-align: center; }
+.done p { margin-top: 12px; font-size: 17px; font-weight: 600; }
+.tick {
+  width: 52px; height: 52px;
+  margin: 0 auto;
+  border-radius: 18px;
+  background: #25d366;
+  position: relative;
+  transform: rotate(-4deg);
+}
+.tick::after {
+  content: "";
+  position: absolute;
+  left: 19px; top: 12px;
+  width: 11px; height: 22px;
+  border: solid #fff;
+  border-width: 0 3.5px 3.5px 0;
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.overlay, .raised .band, .raised .pill { animation: none; }
+  .row, .btn { transition: none; }
+}
