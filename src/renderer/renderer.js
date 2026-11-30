@@ -115,22 +115,23 @@ async function persist() {
 
 // Tell main which partitions must have notifications blocked (muted tabs, or all
 // tabs while Do Not Disturb is on). This silences the OS toast + sound at source.
-// A Shared partition is used by several tabs, so it is only blocked when every
-// tab on it is silenced; each tab's own page sound is muted separately below.
+// Silenced sessions (muted tabs, or all during Do Not Disturb). Main uses this
+// to mute extension sounds there; counts and alerts stay visible. A Shared
+// session counts as silenced when any tab on it is muted.
 function syncNotifyBlocks() {
-  const state = new Map(); // partition -> all tabs on it silenced?
+  const state = new Map(); // partition -> silenced?
   config.groups.forEach((g) => g.services.forEach((svc) => {
     const p = partitionFor(svc, g);
     const silenced = !!(config.dnd || svc.muted);
-    state.set(p, state.has(p) ? state.get(p) && silenced : silenced);
+    state.set(p, !!state.get(p) || silenced);
   }));
   window.hub.setNotifyBlock([...state].filter(([, b]) => b).map(([p]) => p));
   config.groups.forEach((g) => g.services.forEach((svc) => applySilence(svc.id)));
 }
 
-// Chat sites (Messenger, WhatsApp, LINE…) play their own "ding" inside the page,
-// which no notification permission can stop. So a muted tab (or every tab during
-// Do Not Disturb) also has its page audio muted, and its notifications dropped.
+// A muted tab (or every tab during Do Not Disturb) keeps its unread count, but:
+// its page audio is muted (chat sites play their own "ding") and its pop-up
+// notifications are swallowed by the page hook (still counted).
 function applySilence(id) {
   const entry = views.get(id);
   if (!entry || !entry.ready) return;

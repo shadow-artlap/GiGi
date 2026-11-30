@@ -139,7 +139,6 @@ html, body {
 }
 .rail-btn .badge.hidden { display: none; }
 .rail-btn.hidden { display: none; } /* lock button without a PIN, "+" while locked */
-.rail-btn.muted .badge { background: #4b4f5a; }
 
 /* Muted on this device: small speaker-off chip, top-left. */
 .rail-btn .mute-mark {
