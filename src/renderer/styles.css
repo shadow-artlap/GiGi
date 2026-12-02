@@ -465,3 +465,7 @@ span.ext-chip { cursor: default; }
   .ext-side { grid-column: 2; flex-direction: row; align-items: center; justify-content: space-between; }
   .ext-group { grid-template-columns: 1fr; gap: 4px; }
 }
+
+.ext-sound { flex: 1; gap: 12px; line-height: 1.45; }
+.ext-sound b { color: var(--text); font-size: 13px; font-weight: 600; }
+.ext-sound .ext-track { flex: 0 0 34px; }

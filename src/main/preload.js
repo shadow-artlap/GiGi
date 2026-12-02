@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('hub', {
     reportWebview: (svcId, wcId, partition) => ipcRenderer.send('ext:webview', { svcId, wcId, partition }),
     activated: (svcId) => ipcRenderer.send('ext:activated', svcId),
     list: () => ipcRenderer.invoke('ext:list'),
+    getSound: () => ipcRenderer.invoke('ext:get-sound'),
+    setSound: (on) => ipcRenderer.invoke('ext:set-sound', on),
     onBadge: (cb) => ipcRenderer.on('ext:badge', (_e, p) => cb(p)),
     onOpen: (cb) => ipcRenderer.on('ext:open', (_e, p) => cb(p))
   },

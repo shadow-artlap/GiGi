@@ -181,11 +181,22 @@ async function doCheck() {
   });
   const authDue = !!authIssue && (!state.lastAuthAlert || now - state.lastAuthAlert >= SSM.REMIND_MS);
 
+  // เสียง: GiGi รวมการตัดสินใจไว้ที่เดียวสำหรับทุกโปรไฟล์ (ป้ายและแถบยังขึ้นตามปกติ)
+  const fresh = active.filter((a) => {
+    const f = flags[a.id] || {};
+    return !a.lastAlert || (f.snoozeUntil && a.lastAlert < f.snoozeUntil);
+  });
+  // เช็คสถานะไม่ได้ (ยังไม่ล็อกอิน ฯลฯ) มีเสียงแค่ครั้งแรก ไม่ดังซ้ำ
+  const sound = fresh.length ? { kind: 'new', keys: fresh.map(soundKey) }
+    : accountsDue ? { kind: 'reminder', keys: active.map(soundKey) }
+    : authDue && !state.lastAuthAlert ? { kind: 'reminder', keys: [] }
+    : null;
+
   if (accountsDue || authDue) {
     for (const a of active) state.accounts[a.id].lastAlert = now;
     if (authIssue) state.lastAuthAlert = now;
     await saveState(state);
-    await raiseAlert();
+    await raiseAlert(sound);
   } else {
     await saveState(state);
     if (!active.length && !authIssue) await closeAlert();
@@ -230,8 +241,11 @@ async function refreshUi() {
 }
 
 // ---------- alert: แถบลอยในหน้าเว็บที่เปิดอยู่ (หลัก) / หน้าต่างแยก (สำรอง) ----------
-async function raiseAlert() {
-  playSound();
+// หลุดกับเชื่อมต่อค้างสลับกันไปมา นับเป็นปัญหาเดียวกัน
+const soundKey = (a) => a.id + ':' + (a.cat === 'connecting' ? 'loggedOut' : a.cat);
+
+async function raiseAlert(sound) {
+  if (sound && (!chrome.gigi || (await chrome.gigi.allowSound(sound).catch(() => false)))) playSound();
   // ถึงรอบเตือน -> ขยายแถบกลับมาเต็ม แม้ผู้ใช้จะย่อไว้
   await chrome.storage.local.set({ alertOpen: true, alertMinimized: false, raisedAt: Date.now() });
   let shown = false;

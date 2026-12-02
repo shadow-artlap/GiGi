@@ -23,6 +23,7 @@ const { BrowserWindow, session, screen, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const createAlertSound = require('./alert-sound');
 
 const SKIP_FILES = /(^|\/)(\.git|node_modules|__MACOSX)(\/|$)|(^|\/)\.DS_Store$/;
 
@@ -41,6 +42,20 @@ module.exports = function initExtensions(opts) {
   const webviews = new Map();   // webContentsId -> { svcId, partition }
   const instances = new Map();  // `${key}|${partition}` -> instance
   const headerHooks = new Set(); // partitions whose session.webRequest is hooked
+
+  // Alert sound on/off for this computer (not shared), and the app-wide limiter.
+  const SOUND_FILE = path.join(DATA_DIR, 'sound.json');
+  let soundOn = true;
+  try { soundOn = JSON.parse(fs.readFileSync(SOUND_FILE, 'utf8')).on !== false; } catch (_) {}
+  const allowSound = createAlertSound();
+  const isSilent = (partition) => !soundOn || silenced.has(partition);
+  const applySilence = () => {
+    for (const inst of instances.values()) {
+      for (const w of [inst.bg, inst.offscreen, ...inst.popups.values()]) {
+        if (w && !w.isDestroyed()) w.webContents.setAudioMuted(isSilent(inst.partition));
+      }
+    }
+  };
 
   const send = (channel, payload) => {
     const w = getWin();
@@ -261,7 +276,7 @@ module.exports = function initExtensions(opts) {
       }
     });
     w.setMenuBarVisibility(false);
-    w.webContents.setAudioMuted(silenced.has(inst.partition));
+    w.webContents.setAudioMuted(isSilent(inst.partition));
     w.webContents.on('render-process-gone', (_e, d) => log(`ext: ${inst.meta.name} ${role} page crashed (${d.reason})`));
     w.loadURL(`chrome-extension://${inst.extId}/${url.replace(/^\/+/, '')}`);
     return w;
@@ -463,6 +478,13 @@ module.exports = function initExtensions(opts) {
       workArea: { left: d.workArea.x, top: d.workArea.y, width: d.workArea.width, height: d.workArea.height }
     })),
 
+    'gigi.allowSound': (inst, [d]) => {
+      const req = { kind: d && d.kind, keys: ((d && d.keys) || []).map(String) };
+      const ring = allowSound({ ...req, silenced: isSilent(inst.partition) });
+      if (ring) log(`ext: sound from ${inst.partition} (${req.kind}) ${req.keys.join(' ')}`);
+      return ring;
+    },
+
     'webRequest.add': (inst, [id, filter]) => {
       const regexes = ((filter && filter.urls) || []).map(patternToRegex).filter(Boolean);
       inst.headerListeners.push({ id, regexes });
@@ -512,11 +534,14 @@ module.exports = function initExtensions(opts) {
   // Muted / Do Not Disturb partitions: silence the extension's sounds there too.
   ipcMain.on('notify:block-set', (_e, list) => {
     silenced = new Set(Array.isArray(list) ? list : []);
-    for (const inst of instances.values()) {
-      for (const w of [inst.bg, inst.offscreen, ...inst.popups.values()]) {
-        if (w && !w.isDestroyed()) w.webContents.setAudioMuted(silenced.has(inst.partition));
-      }
-    }
+    applySilence();
+  });
+  ipcMain.handle('ext:get-sound', () => soundOn);
+  ipcMain.handle('ext:set-sound', (_e, on) => {
+    soundOn = !!on;
+    try { fs.writeFileSync(SOUND_FILE, JSON.stringify({ on: soundOn })); } catch (err) { log('ext: could not save sound setting ' + err); }
+    applySilence();
+    return soundOn;
   });
 
   ipcMain.handle('ext:list', () => Object.values(builtins).map((m) => ({

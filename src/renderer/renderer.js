@@ -890,10 +890,14 @@ async function openExtensions(svcId) {
   extFocusSvc = svcId || null;
   if (settingsDialog.open) settingsDialog.close();
   await renderExtList();
+  extSound.checked = await window.hub.ext.getSound();
   if (!extDialog.open) extDialog.showModal();
 }
 
 document.getElementById('openExtBtn').addEventListener('click', () => openExtensions(null));
+
+const extSound = document.getElementById('extSound');
+extSound.addEventListener('change', async () => { extSound.checked = await window.hub.ext.setSound(extSound.checked); });
 
 // Alerts from extensions → the profile's tile.
 window.hub.ext.onBadge((p) => {

@@ -208,6 +208,9 @@ function install() {
   };
   chrome.webRequest = webRequest;
 
+  // GiGi only: one decision for all profiles on whether an alert may ring.
+  chrome.gigi = { allowSound: remote('gigi.allowSound') };
+
   chrome.system = { display: { getInfo: remote('system.display.getInfo') } };
 
   // ---- notifications (basic) ----
