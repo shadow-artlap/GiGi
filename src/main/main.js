@@ -514,6 +514,13 @@ ipcMain.on('window:flash', () => {
 });
 
 // ---- App lifecycle (single instance) -----------------------------------------
+// Chat sites in background profiles (or with GiGi minimized / in the tray) must
+// keep receiving messages: don't let Chromium slow down or pause hidden pages.
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'IntensiveWakeUpThrottling,CalculateNativeWinOcclusion');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

@@ -171,6 +171,10 @@ function createView(svc, partition) {
   webview.setAttribute('partition', partition);
   webview.setAttribute('preload', window.hub.webviewPreload);
   webview.setAttribute('allowpopups', 'true');
+  // Keep the profile running at full speed while it's not on screen: many chat
+  // sites (e.g. valapp.co's inbox) fetch new messages on a timer, and Chromium
+  // slows the timers of hidden pages to about once a minute.
+  webview.setAttribute('webpreferences', 'backgroundThrottling=no');
   webview.setAttribute('useragent',
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
