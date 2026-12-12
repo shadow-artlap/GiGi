@@ -104,6 +104,23 @@ function partitionFor(svc, group) {
   return 'persist:' + svc.id;
 }
 
+// User-agent for every webview. We must NOT advertise "Electron" or the app name
+// (sites like WhatsApp Web reject or downgrade unknown clients), and we must NOT
+// pin a Chrome version (a stale number makes WhatsApp Web warn or refuse). So we
+// take this process's own UA — which carries the REAL Chromium version — and drop
+// the GiGi/… and Electron/… product tokens. It stays correct across Electron bumps.
+function cleanUserAgent() {
+  const real = (navigator && navigator.userAgent) || '';
+  const stripped = real
+    .replace(/\s*(GiGi|Electron)\/\S+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  // Only use it if it still looks like a normal Chrome UA; otherwise fall back.
+  if (/Chrome\/\d/.test(stripped) && !/Electron/i.test(stripped)) return stripped;
+  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+}
+const WEBVIEW_UA = cleanUserAgent();
+
 function dropView(id) {
   const entry = views.get(id);
   if (entry) { entry.webview.remove(); entry.button.remove(); views.delete(id); }
@@ -175,8 +192,7 @@ function createView(svc, partition) {
   // sites (e.g. valapp.co's inbox) fetch new messages on a timer, and Chromium
   // slows the timers of hidden pages to about once a minute.
   webview.setAttribute('webpreferences', 'backgroundThrottling=no');
-  webview.setAttribute('useragent',
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+  webview.setAttribute('useragent', WEBVIEW_UA);
 
   // Re-apply mute after every page load (each load starts unmuted).
   webview.addEventListener('dom-ready', () => {

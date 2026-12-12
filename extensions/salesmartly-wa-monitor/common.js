@@ -103,9 +103,12 @@ var SSM = (() => {
 
   function authProblem(state, now) {
     const s = state || {};
-    if (!['no_token', 'expired', 'error'].includes(s.authStatus)) return null;
-    const grace = s.authStatus === 'expired' ? 0 : AUTH_GRACE_MS;
-    if (now - (s.authProblemSince || now) < grace) return null;
+    // การไม่ได้ล็อกอิน SaleSmartly (ยังไม่เปิด = no_token / ออกจากระบบ = expired) ถือเป็น
+    // เรื่องปกติ: GiGi ใช้ร่วมหลายโปรไฟล์ โปรไฟล์ที่ไม่ใช่งานของตัวเองก็ไม่ได้ล็อกอินอยู่แล้ว
+    // จึงไม่เตือน (ไม่เด้ง ไม่มีเสียง ไม่ขึ้นป้าย). เตือนเฉพาะ 'error' = เชื่อมต่อไม่ได้จริง
+    // (เน็ตมีปัญหา) ทั้งที่ล็อกอินอยู่ ซึ่งเป็นสิ่งที่ผู้ใช้ควรรู้.
+    if (s.authStatus !== 'error') return null;
+    if (now - (s.authProblemSince || now) < AUTH_GRACE_MS) return null;
     return s.authStatus;
   }
 

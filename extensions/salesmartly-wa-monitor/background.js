@@ -201,7 +201,8 @@ async function doCheck() {
     await saveState(state);
     if (!active.length && !authIssue) await closeAlert();
   }
-  updateBadge(active.length, authIssue || (state.authStatus !== 'ok' && state.authStatus !== 'unknown' ? 'pending' : null));
+  // ไม่ขึ้นป้าย '!' ตอนไม่ได้ล็อกอิน (no_token / expired) — ถือเป็นสถานะปกติของการใช้หลายโปรไฟล์
+  updateBadge(active.length, authIssue);
 }
 
 function mergeAccounts(state, list, now) {
