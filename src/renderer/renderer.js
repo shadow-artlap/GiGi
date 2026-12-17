@@ -487,6 +487,8 @@ function showServiceMenu(x, y, id) {
   // Mute only affects this device — others using the same profile still get alerts.
   const items = [
     { label: 'Reload', fn: () => { const v = views.get(id); if (v) v.webview.reload(); } },
+    { label: 'Clear cache & reload', fn: () => clearProfileCache(id, false) },
+    { label: 'Clear all data & reload (log out)', fn: () => clearProfileCache(id, true) },
     { label: 'Extensions…', fn: () => openExtensions(id) },
     { label: svc.muted ? 'Unmute on this device' : 'Mute on this device', fn: () => {
         svc.muted = !svc.muted; persist(); render();
@@ -525,6 +527,31 @@ function swap(i, j) {
   [g.services[i], g.services[j]] = [g.services[j], g.services[i]];
   persist();
   render();
+}
+
+// Clear a profile's cached web data when a plain reload doesn't fix a buggy site.
+// full=false keeps the login and only drops stale caches/service workers; full=true
+// wipes everything (logs out on this device). Then reloads the view from a clean state.
+async function clearProfileCache(id, full) {
+  const g = activeGroup();
+  const svc = g.services.find((s) => s.id === id);
+  if (!svc) return;
+  const partition = partitionFor(svc, g);
+  // Shared profiles of the same site in this group use ONE login jar, so a full
+  // wipe logs all of them out on this device. Say so, and reload them all.
+  const siblings = g.services.filter((s) => s.id !== id && partitionFor(s, g) === partition);
+  if (full) {
+    let msg = `Clear ALL data for "${svc.name}" on this device? You'll have to log in to this site again.`;
+    if (siblings.length) msg += `\n\nThese profiles share the same login and will be logged out too:\n- ${siblings.map((s) => s.name).join('\n- ')}`;
+    if (!confirm(msg)) return;
+  }
+  const ok = await window.hub.clearProfileData(partition, full).catch(() => false);
+  const reloadIds = full ? [id, ...siblings.map((s) => s.id)] : [id];
+  reloadIds.forEach((sid) => {
+    const v = views.get(sid);
+    if (v) { try { v.webview.reloadIgnoringCache(); } catch (_) { try { v.webview.reload(); } catch (_) {} } }
+  });
+  if (!ok) alert('Could not clear data for this profile.');
 }
 
 function moveServiceToGroup(id, targetGroupId) {

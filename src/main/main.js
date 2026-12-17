@@ -513,6 +513,29 @@ ipcMain.on('window:flash', () => {
   if (win && !win.isFocused()) win.flashFrame(true);
 });
 
+// Clear a profile's cached web data so a buggy site can start clean when a plain
+// reload isn't enough. Default keeps the login (cookies / localStorage / IndexedDB)
+// and only drops the stale service workers and caches that usually cause the bug.
+// `full` wipes everything including cookies, so the profile is logged out on this
+// device only (each device keeps its own session on disk).
+ipcMain.handle('session:clear-cache', async (_e, { partition, full } = {}) => {
+  if (typeof partition !== 'string' || !partition.startsWith('persist:')) return false;
+  try {
+    const ses = session.fromPartition(partition);
+    await ses.clearCache();
+    if (full) {
+      await ses.clearStorageData(); // everything incl. cookies → logs this device out
+    } else {
+      await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage', 'shadercache'] });
+    }
+    syncLog('cleared ' + (full ? 'all data' : 'cache') + ' for ' + partition);
+    return true;
+  } catch (err) {
+    syncLog('clear-cache failed for ' + partition + ': ' + (err && err.message));
+    return false;
+  }
+});
+
 // ---- App lifecycle (single instance) -----------------------------------------
 // Chat sites in background profiles (or with GiGi minimized / in the tray) must
 // keep receiving messages: don't let Chromium slow down or pause hidden pages.

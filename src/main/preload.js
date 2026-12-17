@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('hub', {
     onOpen: (cb) => ipcRenderer.on('ext:open', (_e, p) => cb(p))
   },
 
+  // Clear a profile's cached web data (partition). full=true also clears the login.
+  clearProfileData: (partition, full) => ipcRenderer.invoke('session:clear-cache', { partition, full: !!full }),
+
   setBadge: (count) => ipcRenderer.send('badge:set', count),
   flash: () => ipcRenderer.send('window:flash')
 });
